@@ -143,16 +143,21 @@ DiscoWorkerThread::DiscoWorkerThread(int worker_id, int num_workers, int num_gro
 
 class ThreadedSessionObj final : public BcastSessionObj {
  public:
-  explicit ThreadedSessionObj(int num_workers, int num_groups) {
+  explicit ThreadedSessionObj(int num_workers, int num_groups, bool build_ring) {
     for (int i = 0; i < num_workers; ++i) {
       WorkerZeroData* data = (i == 0) ? &worker_zero_data_ : nullptr;
       workers_.emplace_back(i, num_workers, num_groups, data);
+    }
+
+    if (build_ring && num_workers > 1) {
+      BuildRing(num_workers);
     }
   }
 
   ~ThreadedSessionObj() {
     this->Shutdown();
     workers_.clear();
+    ring_channels_.clear();
   }
 
   int64_t GetNumWorkers() { return workers_.size(); }
@@ -184,13 +189,47 @@ class ThreadedSessionObj final : public BcastSessionObj {
                                     SessionObj);
 
   std::vector<DiscoWorkerThread> workers_;
+  std::vector<std::unique_ptr<DiscoRingChannel>> ring_channels_;
+
+ private:
+  void BuildRing(int num_workers) {
+    std::vector<int> read_fds(num_workers), write_fds(num_workers);
+    for (int i = 0; i < num_workers; ++i) {
+      int fds[2];
+      TVM_FFI_ICHECK_EQ(::pipe(fds), 0) << "Failed to create ring pipe for worker " << i;
+      read_fds[i] = fds[0];
+      write_fds[i] = fds[1];
+    }
+
+    ring_channels_.reserve(num_workers * 2);
+    for (int i = 0; i < num_workers; ++i) {
+      auto channel_out = std::make_unique<DiscoRingChannel>(write_fds[i]);
+      auto channel_in =
+          std::make_unique<DiscoRingChannel>(read_fds[(i - 1 + num_workers) % num_workers]);
+      workers_[i].worker->ring_out = channel_out.get();
+      workers_[i].worker->ring_in = channel_in.get();
+      ring_channels_.push_back(std::move(channel_in));
+      ring_channels_.push_back(std::move(channel_out));
+    }
+
+    for (int i = 1; i < num_workers; ++i) {
+      int fds[2];
+      TVM_FFI_ICHECK_EQ(::pipe(fds), 0) << "Failed to create node pipe for worker " << i;
+      auto channel_up = std::make_unique<DiscoRingChannel>(fds[1]);
+      auto channel_child = std::make_unique<DiscoRingChannel>(fds[0]);
+      workers_[i].worker->node_up = channel_up.get();
+      workers_[0].worker->node_children.push_back(channel_child.get());
+      ring_channels_.push_back(std::move(channel_up));
+      ring_channels_.push_back(std::move(channel_child));
+    }
+  }
 };
 
-Session Session::ThreadedSession(int num_workers, int num_group) {
+Session Session::ThreadedSession(int num_workers, int num_group, bool build_ring) {
   TVM_FFI_ICHECK_EQ(num_workers % num_group, 0)
       << "The number of workers should be divisible by the number of worker group.";
-  ffi::ObjectPtr<ThreadedSessionObj> n =
-      ffi::make_object<ThreadedSessionObj>(num_workers, num_group);
+  ffi::ObjectPtr<ThreadedSessionObj> n =  
+      ffi::make_object<ThreadedSessionObj>(num_workers, num_group, build_ring);
   return Session(ffi::UnsafeInit{}, std::move(n));
 }
 

@@ -42,6 +42,16 @@ if(TVM_TIRX_USE_CUDA AND TVM_USE_NCCL)
   target_link_libraries(tvm_runtime_extra PRIVATE tvm_nccl_objs nccl ${LIBRT})
 endif()
 
+# CPU CCL.
+if(TVM_USE_CPU_CCL)
+  message(STATUS "Build with CPU CCL support...")
+  file(GLOB _cpu_ccl_srcs CONFIGURE_DEPENDS src/runtime/extra/disco/cpuccl/*.cc)
+  add_library(tvm_cpu_ccl_objs OBJECT ${_cpu_ccl_srcs})
+  tvm_configure_target(tvm_cpu_ccl_objs)
+  target_link_libraries(tvm_cpu_ccl_objs PRIVATE tvm_runtime_extra_defs)
+  target_link_libraries(tvm_runtime_extra PRIVATE tvm_cpu_ccl_objs)
+endif()
+
 # NVSHMEM.
 if(TVM_TIRX_USE_CUDA AND TVM_USE_NVSHMEM)
   find_nvshmem(${TVM_USE_NVSHMEM})

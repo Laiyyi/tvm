@@ -154,3 +154,40 @@ def scatter_from_worker0(
         loc=loc,
         ty=ty,
     )
+
+
+@tvm_ffi.register_object("relax.attrs.GatherCollectiveAttrs")
+class GatherCollectiveAttrs(Attrs):
+    """Attributes used in gather operator"""
+
+
+def gather_to_worker0(
+    x: Expr, num_workers: int, in_group: bool = True, *, ty=None, loc: Location = UNKNOWN_LOC
+) -> Expr:
+    """Gather data from all workers to worker-0.
+
+    Parameters
+    ----------
+    x : relax.Expr
+      The tensor to be gathered from each worker.
+
+    num_workers : int
+      The number of workers to gather data from.
+
+    in_group : bool
+      Whether the gather operation performs globally or in group as default.
+
+    Returns
+    -------
+    result : relax.Expr
+      The concatenated tensor received by worker-0 only.
+    """
+    return _Call(
+        "relax.ccl.gather_to_worker0",
+        [x],
+        attrs=_make_attrs(
+            "relax.attrs.GatherCollectiveAttrs", num_workers=num_workers, in_group=in_group
+        ),
+        loc=loc,
+        ty=ty,
+    )

@@ -58,6 +58,16 @@ struct ScatterCollectiveAttrs : public tvm::AttrsObj {
                                     AttrsObj);
 };  // struct ScatterCollectiveAttrs
 
+/*! \brief Attributes used in gather operators */
+struct GatherCollectiveAttrs : public tvm::AttrsObj {
+  int num_workers;
+  bool in_group;
+
+  static void RegisterReflection();
+  TVM_FFI_DECLARE_OBJECT_INFO_FINAL("relax.attrs.GatherCollectiveAttrs", GatherCollectiveAttrs,
+                                    AttrsObj);
+};  // struct GatherCollectiveAttrs
+
 }  // namespace relax
 }  // namespace tvm
 

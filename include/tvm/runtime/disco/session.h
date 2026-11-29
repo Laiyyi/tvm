@@ -77,7 +77,12 @@
 #include <tvm/ffi/function.h>
 #include <tvm/runtime/extra_base.h>
 #include <tvm/runtime/tensor.h>
+#include <sys/select.h>
+#include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -295,8 +300,10 @@ class Session : public ffi::ObjectRef {
    * \brief Create a session backed by a thread pool of workers
    * \param num_workers The number of workers.
    * \param num_groups The number of worker groups.
+   * \param build_ring Whether to wire the workers into a unidirectional pipe ring
+   * (worker `i` -> worker `i + 1`), used as the data plane for CPU collectives.
    */
-  TVM_RUNTIME_EXTRA_DLL static Session ThreadedSession(int num_workers, int num_groups);
+  TVM_RUNTIME_EXTRA_DLL static Session ThreadedSession(int num_workers, int num_groups, bool build_ring);
   /*!
    * \brief Create a session backed by pipe-based multiprocessing
    * \param num_workers The number of workers.
@@ -306,12 +313,15 @@ class Session : public ffi::ObjectRef {
    * When `worker-id` is 0, it shuts down the process pool; Otherwise, it retursn a tuple
    * (read_fd, writefd) used to communicate with the corresponding worker.
    * \param entrypoint The entrypoint of DiscoWorker main worker function.
+   * \param build_ring Whether to wire the workers into a unidirectional pipe ring
+   * (worker `i` -> worker `i + 1`), used as the data plane for CPU collectives.
    * \note Worker-0 is always co-located with the controler as a separate thread, and therefore
    * worker-0 does not exist in the process pool.
    */
   TVM_RUNTIME_EXTRA_DLL static Session ProcessSession(int num_workers, int num_groups,
-                                                      ffi::String process_pool_creator,
-                                                      ffi::String entrypoint);
+                                                ffi::String process_pool_creator,
+                                                ffi::String entrypoint,
+                                                bool build_ring);
 
   explicit Session(ffi::UnsafeInit tag, ffi::ObjectPtr<SessionObj> n) : ffi::ObjectRef(tag) {
     data_ = std::move(n);
@@ -336,6 +346,137 @@ class DiscoChannel {
   /*! \brief Receive a reply from the worker */
   virtual ffi::PackedArgs RecvReply() = 0;
 };
+
+class DiscoRingChannel {
+ public:
+  explicit DiscoRingChannel(int fd) : fd_(fd) {
+    TVM_FFI_ICHECK_GE(fd_, 0) << "DiscoRingChannel: invalid fd " << fd_;
+  }
+  ~DiscoRingChannel() { Close(); }
+
+  DiscoRingChannel(const DiscoRingChannel&) = delete;
+  DiscoRingChannel& operator=(const DiscoRingChannel&) = delete;
+  DiscoRingChannel(DiscoRingChannel&& other) noexcept : fd_(other.fd_) { other.fd_ = -1; }
+
+  void Send(const void* data, size_t size) {
+    const char* write_data = static_cast<const char*>(data);
+    while (size > 0) {
+      ssize_t n;
+      do { n = ::write(fd_, write_data, size); } while (n < 0 && errno == EINTR);
+      TVM_FFI_ICHECK_GT(n, 0) << "DiscoRingChannel::Send failed: " << std::strerror(errno);
+      write_data += n; size -= n;
+    }
+  }
+
+  void Recv(void* data, size_t size) {
+    char* read_data = static_cast<char*>(data);
+    while (size > 0) {
+      ssize_t n;
+      do { n = ::read(fd_, read_data, size); } while (n < 0 && errno == EINTR);
+      TVM_FFI_ICHECK_GT(n, 0) << "DiscoRingChannel::Recv failed: " << std::strerror(errno);
+      read_data += n; size -= n;
+    }
+  }
+
+
+  ssize_t ReadSome(void* data, size_t max_size) {
+    if (fd_ < 0) return 0;
+    ssize_t n;
+    do { n = ::read(fd_, data, max_size); } while (n < 0 && errno == EINTR);
+    return n;
+  }
+
+  ssize_t WriteSome(const void* data, size_t size) {
+    if (fd_ < 0) return -1;
+    ssize_t n;
+    do { n = ::write(fd_, data, size); } while (n < 0 && errno == EINTR);
+    return n;
+  }
+
+  int fd() const { return fd_; }
+
+
+  /*!
+   * \brief Send on this channel while concurrently receiving on `in`.
+   *
+   * A ring collective typically has every worker call Send() before Recv() in
+   * the same step. If a payload is larger than the pipe/socket buffer, a
+   * naive blocking Send() stalls waiting for the downstream neighbor to
+   * drain it, but that neighbor is itself stalled in its own Send() and never
+   * reaches Recv() to do the draining -- a circular wait across the whole
+   * ring. Interleaving partial reads/writes via select() lets both
+   * directions make progress independently of payload size, so no worker is
+   * ever left unable to drain its peer.
+   */
+  static constexpr size_t kSendRecvWriteChunk = 4096;  // PIPE_BUF
+
+  void SendRecv(const void* send_data, size_t send_size, DiscoRingChannel& in, void* recv_data,
+                size_t recv_size) {
+    const char* wp = static_cast<const char*>(send_data);
+    char* rp = static_cast<char*>(recv_data);
+    size_t send_left = send_size;
+    size_t recv_left = recv_size;
+
+    while (send_left > 0 || recv_left > 0) {
+      fd_set rfds, wfds;
+      FD_ZERO(&rfds);
+      FD_ZERO(&wfds);
+      int maxfd = -1;
+      if (recv_left > 0) {
+        FD_SET(in.fd_, &rfds);
+        maxfd = std::max(maxfd, in.fd_);
+      }
+      if (send_left > 0) {
+        FD_SET(fd_, &wfds);
+        maxfd = std::max(maxfd, fd_);
+      }
+
+      int ret;
+      do {
+        ret = ::select(maxfd + 1, recv_left > 0 ? &rfds : nullptr, send_left > 0 ? &wfds : nullptr,
+                        nullptr, nullptr);
+      } while (ret < 0 && errno == EINTR);
+      TVM_FFI_ICHECK_GE(ret, 0) << "DiscoRingChannel::SendRecv select failed: "
+                                << std::strerror(errno);
+
+      if (recv_left > 0 && FD_ISSET(in.fd_, &rfds)) {
+        ssize_t n = in.ReadSome(rp, recv_left);
+        TVM_FFI_ICHECK_GT(n, 0) << "DiscoRingChannel::SendRecv recv failed: "
+                                 << std::strerror(errno);
+        rp += n;
+        recv_left -= static_cast<size_t>(n);
+      }
+      if (send_left > 0 && FD_ISSET(fd_, &wfds)) {
+        /*
+         * Clamped to PIPE_BUF because select() promises only that much room,
+         * while a blocking write() of more than that sleeps inside the kernel
+         * until the reader drains it.  The reader is the neighbor, which is
+         * itself inside its own write at that moment, so an unclamped write
+         * deadlocks the whole ring -- it never returns to the recv half of
+         * this loop.  Collectives whose chunk fits in the pipe never hit it,
+         * which is why all-reduce (2KB chunks) was fine and all-gather
+         * (128KB chunks) was not.
+         */
+        ssize_t n = WriteSome(wp, std::min<size_t>(send_left, kSendRecvWriteChunk));
+        TVM_FFI_ICHECK_GT(n, 0) << "DiscoRingChannel::SendRecv send failed: "
+                                << std::strerror(errno);
+        wp += n;
+        send_left -= static_cast<size_t>(n);
+      }
+    }
+  }
+
+  void Close() {
+    if (fd_ >= 0) {
+      ::close(fd_);
+      fd_ = -1;
+    }
+  }
+
+  private:
+   int fd_;
+};
+
 
 /*!
  * \brief A special communication channel between controler and worker-0,

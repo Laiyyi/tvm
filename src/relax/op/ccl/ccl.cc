@@ -70,10 +70,20 @@ void ScatterCollectiveAttrs::RegisterReflection() {
               refl::DefaultValue(0));
 }
 
+void GatherCollectiveAttrs::RegisterReflection() {
+  namespace refl = tvm::ffi::reflection;
+  refl::ObjectDef<GatherCollectiveAttrs>()
+      .def_ro("num_workers", &GatherCollectiveAttrs::num_workers,
+              "The number of workers to gather data from.")
+      .def_ro("in_group", &GatherCollectiveAttrs::in_group,
+              "Whether the gather operation performs in group or globally as default.");
+}
+
 TVM_FFI_STATIC_INIT_BLOCK() {
   AllReduceAttrs::RegisterReflection();
   AllGatherAttrs::RegisterReflection();
   ScatterCollectiveAttrs::RegisterReflection();
+  GatherCollectiveAttrs::RegisterReflection();
 }
 
 Expr allreduce(Expr x, ffi::String op_type, bool in_group) {
@@ -221,6 +231,44 @@ TVM_FFI_STATIC_INIT_BLOCK() {
               "The buffer to be divided into equal parts and sent to each worker accordingly."),
           sig::call_attrs<ScatterCollectiveAttrs>())
       .set_attr(tvm::relax::op_attr::kInferTypeWithBuilder, InferTypeScatter)
+      .set_attr(tvm::relax::op_attr::kPurity, true);
+}
+
+/* relax.ccl.gather_to_worker0 */
+Expr gather_to_worker0(Expr x, int num_workers, bool in_group) {
+  ffi::ObjectPtr<GatherCollectiveAttrs> attrs = ffi::make_object<GatherCollectiveAttrs>();
+  attrs->num_workers = std::move(num_workers);
+  attrs->in_group = std::move(in_group);
+  static const Op& op = Op::Get("relax.ccl.gather_to_worker0");
+  return Call(Type::Missing(), op, {std::move(x)}, Attrs{attrs}, {});
+}
+
+TVM_FFI_STATIC_INIT_BLOCK() {
+  namespace refl = tvm::ffi::reflection;
+  refl::GlobalDef().def("relax.op.ccl.gather_to_worker0", gather_to_worker0);
+}
+
+Type InferTypeGatherToWorker0(const Call& call, const BlockBuilder& ctx) {
+  TensorType input_ty = GetUnaryInputTensorType(call, ctx);
+
+  const auto* attrs = call->attrs.as<GatherCollectiveAttrs>();
+  int num_workers = attrs->num_workers;
+
+  ffi::Optional<PrimType> output_dtype = input_ty->dtype;
+  auto input_shape = input_ty->GetShape();
+  if (!input_shape.has_value()) {
+    return input_ty;
+  }
+  ffi::Array<PrimExpr> output_shape = input_shape.value();
+  output_shape.Set(0, output_shape[0] * num_workers);
+  return TensorType(ShapeExpr(output_shape), output_dtype, input_ty->vdevice);
+}
+
+TVM_FFI_STATIC_INIT_BLOCK() {
+  OpDef("relax.ccl.gather_to_worker0")
+      .signature(sig::arg("x", "Input to be gathered to worker-0."),
+                 sig::call_attrs<GatherCollectiveAttrs>())
+      .set_attr(tvm::relax::op_attr::kInferTypeWithBuilder, InferTypeGatherToWorker0)
       .set_attr(tvm::relax::op_attr::kPurity, true);
 }
 
