@@ -1190,6 +1190,7 @@ def RealizeVDevice() -> tvm_tirx.ir.transform.Pass:
 
 def MetaScheduleApplyDatabase(
     work_dir: str | None = None,
+    dyn_mod: tvm_tirx.ir.IRModule | None = None,
     enable_warning: bool = False,
     *,
     target: tvm_tirx.target.Target | str,
@@ -1214,7 +1215,7 @@ def MetaScheduleApplyDatabase(
         The registered pass
     """
     return _ffi_api.MetaScheduleApplyDatabase(
-        tvm_tirx.target.Target(target), work_dir, enable_warning
+        tvm_tirx.target.Target(target), work_dir, dyn_mod, enable_warning
     )  # type: ignore
 
 
