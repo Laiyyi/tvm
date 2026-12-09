@@ -6,6 +6,7 @@ from safetensors import safe_open
 from tvm_ffi import get_global_func, register_global_func
 
 import tvm
+import tvm_tirx
 
 from runDisco import Checkpoint
 
@@ -30,7 +31,7 @@ def load(checkpoint_path: str, meta_json: str):
     tp = meta["tp"]
 
     rank = _worker_rank()
-    device = tvm.cpu(0)
+    device = tvm_tirx.cpu(0)
     location_of = Checkpoint.key_map(checkpoint_path)
 
     weights = []
@@ -52,5 +53,5 @@ def load(checkpoint_path: str, meta_json: str):
                 shard_length = weight_slice.get_shape()[shard_axis] // tp
                 part = _read_shard(weight_slice, shard_axis, rank, shard_length)
 
-            weights.append(tvm.runtime.tensor(part.to(torch.float32).numpy(), device=device))
+            weights.append(tvm_tirx.runtime.tensor(part.to(torch.float32).numpy(), device=device))
     return weights

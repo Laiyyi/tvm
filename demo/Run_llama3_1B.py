@@ -15,6 +15,7 @@ from transformers import AutoTokenizer
 
 
 import tvm
+import tvm_tirx
 from tvm.runtime import disco as di
 
 
@@ -67,7 +68,7 @@ WORKER_WEIGHT_PATH = os.path.abspath(WEIGHT_PATH)
 
 
 # session
-dev = tvm.cpu(0)
+dev = tvm_tirx.cpu(0)
 sess = di.SocketSession(
     num_nodes=NUM_NODES,
     num_workers_per_node=WORKERS_PER_NODE,
@@ -114,7 +115,7 @@ kv_drefs = [
 ]
 
 # logists container
-logits_host = tvm.runtime.tensor(np.empty((1, 1, VOCAB_SIZE), dtype="float32"), device=dev)
+logits_host = tvm_tirx.runtime.tensor(np.empty((1, 1, VOCAB_SIZE), dtype="float32"), device=dev)
 
 
 # Generating

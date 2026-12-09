@@ -39,8 +39,9 @@ relax.matmul 改寫成 TIR function之後就找不到 matmul 可以配對了。
 包完 matmul 還在，下一輪又被配到，永遠不收斂。
 """
 
-import tvm
-from tvm import IRModule, relax
+import tvm_tirx
+from tvm import relax
+from tvm_tirx.ir import IRModule
 from tvm.relax.expr_functor import PyExprMutator, mutator
 
 
@@ -145,7 +146,7 @@ def _rewrite_functions(mod, make_inserter):
 # --------------------------------------------------------------------------- #
 
 
-@tvm.transform.module_pass(opt_level=0, name="InsertAllReduce")
+@tvm_tirx.ir.transform.module_pass(opt_level=0, name="InsertAllReduce")
 class InsertAllReduce:  # pylint: disable=too-few-public-methods
     """在 row-parallel 的 matmul 後面插 all-reduce。
 
@@ -180,7 +181,7 @@ class InsertAllReduce:  # pylint: disable=too-few-public-methods
         self.reduce_op = reduce_op
         self.in_group = in_group
 
-    def transform_module(self, mod: IRModule, _ctx: tvm.transform.PassContext) -> IRModule:
+    def transform_module(self, mod: IRModule, _ctx: tvm_tirx.ir.transform.PassContext) -> IRModule:
         def make_inserter(mod):
             return _AllReduceInserter(
                 mod, self.shard_axis, self.row_parallel_rhs, self.reduce_op, self.in_group
@@ -197,8 +198,8 @@ class _AllReduceInserter(PyExprMutator):  # pylint: disable=abstract-method
         self.row_parallel_rhs = row_parallel_rhs
         self.reduce_op = reduce_op
         self.in_group = in_group
-        self.matmul_op = tvm.ir.Op.get(_MATMUL_OP)
-        self.permute_op = tvm.ir.Op.get(_PERMUTE_OP)
+        self.matmul_op = tvm_tirx.ir.Op.get(_MATMUL_OP)
+        self.permute_op = tvm_tirx.ir.Op.get(_PERMUTE_OP)
 
     def _needs_allreduce(self, rhs):
         if self.shard_axis is not None:
@@ -230,7 +231,7 @@ class _AllReduceInserter(PyExprMutator):  # pylint: disable=abstract-method
 # --------------------------------------------------------------------------- #
 
 
-@tvm.transform.module_pass(opt_level=0, name="InsertAllGather")
+@tvm_tirx.ir.transform.module_pass(opt_level=0, name="InsertAllGather")
 class InsertAllGather:  # pylint: disable=too-few-public-methods
     """在指定權重的 matmul 輸出插 all-gather，每個 worker 都拿到完整結果。
 
@@ -257,7 +258,7 @@ class InsertAllGather:  # pylint: disable=too-few-public-methods
         self.axis = int(axis)
         self.in_group = in_group
 
-    def transform_module(self, mod: IRModule, _ctx: tvm.transform.PassContext) -> IRModule:
+    def transform_module(self, mod: IRModule, _ctx: tvm_tirx.ir.transform.PassContext) -> IRModule:
         def make_collective(x):
             return relax.op.ccl.allgather(x, self.num_workers, self.in_group)
 
@@ -267,7 +268,7 @@ class InsertAllGather:  # pylint: disable=too-few-public-methods
         return _rewrite_functions(mod, make_inserter)
 
 
-@tvm.transform.module_pass(opt_level=0, name="InsertGatherToWorker0")
+@tvm_tirx.ir.transform.module_pass(opt_level=0, name="InsertGatherToWorker0")
 class InsertGatherToWorker0:  # pylint: disable=too-few-public-methods
     """在指定權重的 matmul 輸出插 gather，只有 worker 0 拿到完整結果。
 
@@ -283,7 +284,7 @@ class InsertGatherToWorker0:  # pylint: disable=too-few-public-methods
         self.axis = int(axis)
         self.in_group = in_group
 
-    def transform_module(self, mod: IRModule, _ctx: tvm.transform.PassContext) -> IRModule:
+    def transform_module(self, mod: IRModule, _ctx: tvm_tirx.ir.transform.PassContext) -> IRModule:
         def make_collective(x):
             return relax.op.ccl.gather_to_worker0(x, self.num_workers, self.in_group)
 
@@ -302,8 +303,8 @@ class _MatmulOutputCollective(PyExprMutator):  # pylint: disable=abstract-method
         self.param_names = param_names
         self.axis = axis
         self.make_collective = make_collective
-        self.matmul_op = tvm.ir.Op.get(_MATMUL_OP)
-        self.permute_op = tvm.ir.Op.get(_PERMUTE_OP)
+        self.matmul_op = tvm_tirx.ir.Op.get(_MATMUL_OP)
+        self.permute_op = tvm_tirx.ir.Op.get(_PERMUTE_OP)
 
     def visit_call_(self, call):  # pylint: disable=arguments-renamed
         call = self.visit_expr_post_order(call)
@@ -318,7 +319,7 @@ class _MatmulOutputCollective(PyExprMutator):  # pylint: disable=abstract-method
         return _concat_along_axis(call, self.axis, self.make_collective)
 
 
-@tvm.transform.module_pass(opt_level=0, name="InsertLogitsAllGather")
+@tvm_tirx.ir.transform.module_pass(opt_level=0, name="InsertLogitsAllGather")
 class InsertLogitsAllGather:  # pylint: disable=too-few-public-methods
     """在指定權重的 matmul「後面那個 reshape」之後插 all-gather。
 
@@ -352,7 +353,7 @@ class InsertLogitsAllGather:  # pylint: disable=too-few-public-methods
         self.axis = int(axis)
         self.in_group = in_group
 
-    def transform_module(self, mod: IRModule, _ctx: tvm.transform.PassContext) -> IRModule:
+    def transform_module(self, mod: IRModule, _ctx: tvm_tirx.ir.transform.PassContext) -> IRModule:
         def make_collective(x):
             return relax.op.ccl.allgather(x, self.num_workers, self.in_group)
 
@@ -373,9 +374,9 @@ class _ReshapedMatmulOutputCollective(PyExprMutator):  # pylint: disable=abstrac
         self.param_names = param_names
         self.axis = axis
         self.make_collective = make_collective
-        self.reshape_op = tvm.ir.Op.get(_RESHAPE_OP)
-        self.matmul_op = tvm.ir.Op.get(_MATMUL_OP)
-        self.permute_op = tvm.ir.Op.get(_PERMUTE_OP)
+        self.reshape_op = tvm_tirx.ir.Op.get(_RESHAPE_OP)
+        self.matmul_op = tvm_tirx.ir.Op.get(_MATMUL_OP)
+        self.permute_op = tvm_tirx.ir.Op.get(_PERMUTE_OP)
 
     def visit_call_(self, call):  # pylint: disable=arguments-renamed
         call = self.visit_expr_post_order(call)
@@ -399,7 +400,7 @@ class _ReshapedMatmulOutputCollective(PyExprMutator):  # pylint: disable=abstrac
 # --------------------------------------------------------------------------- #
 
 
-@tvm.transform.module_pass(opt_level=0, name="InsertBroadcastFromWorker0")
+@tvm_tirx.ir.transform.module_pass(opt_level=0, name="InsertBroadcastFromWorker0")
 class InsertBroadcastFromWorker0:  # pylint: disable=too-few-public-methods
     """讓指定的 function param 先從 worker 0 broadcast 出去再被使用。
 
@@ -413,12 +414,12 @@ class InsertBroadcastFromWorker0:  # pylint: disable=too-few-public-methods
     def __init__(self, param_names):
         self.param_names = set(param_names)
 
-    def transform_module(self, mod: IRModule, _ctx: tvm.transform.PassContext) -> IRModule:
+    def transform_module(self, mod: IRModule, _ctx: tvm_tirx.ir.transform.PassContext) -> IRModule:
         table = {name: relax.op.ccl.broadcast_from_worker0 for name in self.param_names}
         return _rewrite_functions(mod, lambda mod: _ParamSubstituter(mod, table))
 
 
-@tvm.transform.module_pass(opt_level=0, name="InsertScatterFromWorker0")
+@tvm_tirx.ir.transform.module_pass(opt_level=0, name="InsertScatterFromWorker0")
 class InsertScatterFromWorker0:  # pylint: disable=too-few-public-methods
     """讓指定的 function param 先從 worker 0 scatter 出去再被使用。
 
@@ -439,7 +440,7 @@ class InsertScatterFromWorker0:  # pylint: disable=too-few-public-methods
         self.param_axis = dict(param_axis)
         self.num_workers = int(num_workers)
 
-    def transform_module(self, mod: IRModule, _ctx: tvm.transform.PassContext) -> IRModule:
+    def transform_module(self, mod: IRModule, _ctx: tvm_tirx.ir.transform.PassContext) -> IRModule:
         def make(axis):
             return lambda x: relax.op.ccl.scatter_from_worker0(x, self.num_workers, axis)
 

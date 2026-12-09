@@ -10,10 +10,11 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 
 import tvm
+import tvm_tirx
 from tvm import relax
 from tvm.relax.frontend.torch import from_exported_program
 from tvm.relax.transform.insert_ccl import InsertAllReduce, InsertLogitsAllGather
-from tvm.support import cc
+from tvm_tirx.support import cc
 
 
 USAGE = f"usage: python3 {os.path.basename(__file__)} <TP>"
@@ -167,7 +168,7 @@ assert n_allgather == 1, n_allgather
 # --- Check done
 
 
-seq = tvm.transform.Sequential(ccl_passes + [
+seq = tvm_tirx.ir.transform.Sequential(ccl_passes + [
     relax.transform.FuseTransposeMatmul(),
     relax.transform.LegalizeOps(),
     relax.transform.AnnotateTIROpPattern(),
@@ -180,7 +181,7 @@ mod = seq(mod)
 
 
 
-TARGET = tvm.target.Target({
+TARGET = tvm_tirx.target.Target({
     "kind": "llvm",
     "mtriple": "aarch64-linux-gnu",
     "mcpu": "cortex-a76",
