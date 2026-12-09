@@ -95,7 +95,8 @@ TVM_RUNTIME_EXTRA_DLL void AllGather(ffi::Tensor send, bool in_group, ffi::Tenso
  * \param in_group Whether the broadcast operation performs globally or in group as default.
  * \param recv The buffer receives the broadcasted array
  */
-TVM_RUNTIME_EXTRA_DLL void BroadcastFromWorker0(ffi::Tensor send, bool in_group, ffi::Tensor recv);
+TVM_RUNTIME_EXTRA_DLL void BroadcastFromWorker0(ffi::Optional<ffi::Tensor> send, bool in_group,
+                                                ffi::Tensor recv);
 /*!
  * \brief Perform a scatter operation from worker-0, chunking the given buffer into equal parts.
  * \param send For worker-0, it must be provided, and otherwise, the buffer must be None.
